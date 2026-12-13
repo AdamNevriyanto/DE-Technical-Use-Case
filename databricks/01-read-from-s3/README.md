@@ -276,3 +276,30 @@ Setting **Run as** to the service principal required granting the owner the **Us
 ## Documentation approach
 
 Add setup steps to the completed log only after the owner executes them successfully and confirms the result. Explain new commands, options, arguments, and settings before execution. Proceed one step at a time.
+
+## Production notes
+
+This scenario is a learning setup. These notes record what would change in production.
+
+**Access and identity**
+
+- Grant access to groups, not individual users. Give Unity Catalog grants and the service principal's **Use** permission to a group such as `data-engineers`. Access then survives people joining or leaving, and you change one membership instead of many grants.
+- **Manage** and **Use** on a service principal are separate. **Manage** administers it: permissions, rename, delete. **Use** (Service Principal User) allows acting as it, such as setting a job's **Run as**. Manage does not imply Use, so managing a service principal does not let anyone borrow its identity.
+- `USE CATALOG`, `USE SCHEMA`, and `READ VOLUME` are enough to read files through a volume. `READ FILES` on the external location is not needed.
+
+**Code and deployment**
+
+- The workspace `Shared` folder is fine for learning only. In production, keep notebooks and code in Git. Set the job's source to **Git provider**, or deploy with Databricks Asset Bundles from CI/CD running as the service principal. This gives version history, code review, and a record of the exact code each run used.
+
+**Data quality**
+
+- Prefer an explicit schema to inference in pipelines. Inference picks the narrowest type that fits every sampled value, so one bad value widens the column. Step 12 shows `amount` becoming `STRING`.
+- `read_files` and Auto Loader infer from a sample: by default up to 50 GB or 1,000 files. Bad data outside the sample is not seen at inference time.
+- Keep `_rescued_data` in the raw (bronze) layer and alert when it is not null.
+
+**Storage**
+
+- File events are disabled because the role is read-only. Enabling them needs S3 bucket-notification and SNS/SQS permissions; a later Auto Loader scenario will add them.
+- One IAM role and storage credential per scenario is fine for learning, but it leads to role sprawl. In production, prefer one credential per bucket or domain prefix, with one external location per use case.
+- The bucket and workspace are both in `us-east-1`. Other platforms in this repository run elsewhere: Snowflake in AWS `ap-southeast-1` and Confluent Cloud in AWS `ap-southeast-3`. If they read this bucket, they pay cross-region transfer cost and add latency.
+- If S3 versioning is enabled on the bucket, noncurrent object versions keep costing storage. Add a lifecycle rule to expire them.
