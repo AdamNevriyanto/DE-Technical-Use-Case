@@ -94,6 +94,54 @@ In repository **Settings > Rules > Rulesets**, created a branch ruleset with:
 
 Changes to `main` now follow a pull request workflow. Zero required approvals allows the repository owner to merge their own pull requests while working alone.
 
+### 8. Publish documentation through a pull request
+
+The owner confirmed that creating the documentation branch, committing and pushing the README, merging the pull request, and updating local `main` all succeeded. Local inspection verified merge commit `bbba419` for pull request #1 and a clean working tree before this log update.
+
+The completed workflow used the following commands. These explanations describe their purpose before showing the commands; this is a record, not an instruction to repeat them.
+
+`git switch` changes the current branch. `-c` is short for `--create`: it creates a new branch from the current commit and switches to it. Without `-c`, Git switches to an existing branch (and may create a tracking branch if a matching remote branch can be inferred). `docs/repository-setup` is a branch name; the slash is a naming convention, not a filesystem folder.
+
+```bash
+git switch -c docs/repository-setup
+```
+
+`git add` stages the current contents of the named file for the next commit. `git diff --cached` shows the staged changes compared with the last commit. `--cached` is a long option, also called `--staged`. Without it, `git diff` normally shows unstaged changes to tracked files.
+
+```bash
+git add README.md
+git diff --cached
+```
+
+`git commit` records the staged snapshot in local history. `-m`, short for `--message`, supplies the commit message. Without `-m`, Git normally opens an editor for the message. The `docs:` prefix is a human-readable convention, not a Git requirement.
+
+```bash
+git commit -m "docs: document repository setup and branch rules"
+```
+
+`git push` sends local commits and updates a branch on the remote. `-u` is short for `--set-upstream`: it records a tracking relationship after a successful push (or when already up to date). `origin` is the local nickname configured for the GitHub repository URL. `docs/repository-setup` identifies the branch to push. Without `-u`, an explicit push still works, but does not establish that tracking relationship. Once tracking is configured, plain `git push` normally works for this branch under default Git settings.
+
+```bash
+git push -u origin docs/repository-setup
+```
+
+On GitHub, created and merged pull request #1 from `docs/repository-setup` into `main`. A pull request proposes changes from one branch into another and provides a place to review them before merging.
+
+`git switch main` returns to the existing local `main` branch. It does not download remote changes. `git pull` fetches remote history and integrates it into the current branch. `--ff-only` means fast-forward only: allow the update only when the local branch can move forward without combining divergent histories. If local and remote history have diverged, integration stops rather than creating a merge commit. Without this option, behavior depends on Git's version and pull configuration. `origin` names the remote and `main` names the remote branch to fetch and integrate. `--ff-only` is a command-line option, not a variable.
+
+```bash
+git switch main
+git pull --ff-only origin main
+```
+
+`git status` reports the current branch and staged, unstaged, and untracked files. It does not change files. The owner confirmed the resulting working tree was clean.
+
+```bash
+git status
+```
+
 ## Documentation policy
 
 Record a setup step as completed only after the owner has executed it and confirmed it finished without issues. Recommendations are not completed work. Add scenario documentation when the owner requests it for a defined use case.
+
+Explain each newly introduced command before asking the owner to execute it. Describe its purpose, each option and argument, the effect of omitting an option, and the expected result using beginner-friendly language.
