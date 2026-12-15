@@ -1,8 +1,16 @@
 # Scenario 03: Medallion pipeline on NYC taxi data with Lakeflow Declarative Pipelines
 
-Objective: build a bronze, silver, and gold medallion pipeline on real open data, NYC TLC yellow taxi trips (Parquet) plus the taxi zone lookup (CSV), using Lakeflow Declarative Pipelines (formerly Delta Live Tables) with data quality expectations. This scenario reuses the workspace, bucket, catalog, and shared storage credential from [scenario 02](../02-autoloader-bronze/README.md).
+**Status:** Completed on December 14, 2026. All six planned steps are done and confirmed.
 
-Status: **completed** on December 14, 2026. All six planned steps are in the completed log.
+## TL;DR
+
+- **What you build:** a bronze, silver, and gold medallion pipeline on real open data: NYC TLC yellow taxi trips (Parquet) plus the taxi zone lookup (CSV). It uses Lakeflow Declarative Pipelines (formerly Delta Live Tables) with data quality expectations. A job with a file arrival trigger runs it as a service principal.
+- **What you learn:** streaming tables vs materialized views, Auto Loader inside a pipeline, expectations that warn or drop rows, the `timestampNtz` table feature, reconciling row counts across layers, incremental loads vs full refresh, and the three permission layers a pipeline needs.
+- **Cost and time:** time was not recorded; every step was completed on December 14, 2026. Cost comes from Serverless pipeline updates and job runs, plus S3 storage for two months of trip files (about 3.5 million rows for January alone). Exact costs were not recorded.
+
+This scenario reuses the workspace, bucket, catalog, and shared storage credential from [scenario 02](../02-autoloader-bronze/README.md).
+
+**Why real data.** Scenarios 01 and 02 used a few hand-written rows. Real data has real quality problems: negative fares, zero trip distances, nulls, and pickup timestamps outside the file's month. The silver layer must find and handle them, and the pipeline's data quality metrics show how many records each rule caught.
 
 ## Flow diagram
 
@@ -52,21 +60,16 @@ flowchart LR
   SP -->|"GRANTs: touch the data"| D
 ```
 
-## Why real data
+## Prerequisites
 
-Scenarios 01 and 02 used a few hand-written rows. Real data has real quality problems: negative fares, zero trip distances, nulls, and pickup timestamps outside the file's month. The silver layer must find and handle them, and the pipeline's data quality metrics show how many records each rule caught.
+This scenario builds on earlier ones. These must already exist:
 
-## Key concepts
+- The Databricks workspace on AWS with Unity Catalog, and the shared S3 bucket `de-use-cases`, from [scenario 01](../01-read-from-s3/README.md).
+- The catalog `de_use_cases`, from [scenario 01](../01-read-from-s3/README.md).
+- The shared IAM role `de-dbx-s3-read-role` and the shared storage credential `de_dbx_s3_read_credential`, from [scenario 02](../02-autoloader-bronze/README.md). The role already reads everything under `databricks/*`, so no IAM change is needed here.
+- Account admin access in Databricks, to create a service principal (step 6b).
 
-| Concept | Meaning |
-| --- | --- |
-| Medallion layers | Bronze holds raw data as it arrived. Silver holds cleaned, typed, deduplicated data. Gold holds business-level aggregates ready for reporting. |
-| Lakeflow Declarative Pipelines | A Databricks framework, formerly Delta Live Tables, where you declare tables and their queries. Databricks works out the order, runs them, and manages checkpoints, retries, and infrastructure. |
-| Streaming table vs materialized view | A streaming table processes each new input row once, which suits append-only ingestion such as bronze and silver. A materialized view stores a query result and refreshes it to match its sources, which suits aggregates such as gold. |
-| Expectations | Data quality rules on a table, for example `fare_amount >= 0`. On violation a rule can warn (keep the row and count it), drop the row, or fail the update. |
-| Data quality metrics and event log | Each pipeline update records, per expectation, how many rows passed and failed. The event log stores these metrics with lineage and run history, and can be queried. |
-
-## Source data
+### Source data
 
 From the NYC TLC Trip Record Data page (`nyc.gov/site/tlc/about/tlc-trip-record-data.page`):
 
@@ -76,7 +79,9 @@ From the NYC TLC Trip Record Data page (`nyc.gov/site/tlc/about/tlc-trip-record-
 | `taxi_zone_lookup.csv` | CSV | Maps `LocationID` to borough and zone |
 | Yellow trips data dictionary | PDF | Column meanings and codes; reference only, not uploaded |
 
-## Paths
+Step 6a later adds `yellow_tripdata_2025-02.parquet`, the February 2025 trips.
+
+### Paths
 
 | Item | Value |
 | --- | --- |
@@ -85,41 +90,91 @@ From the NYC TLC Trip Record Data page (`nyc.gov/site/tlc/about/tlc-trip-record-
 | Catalog and schema | `de_use_cases.dbx_03_medallion_taxi` |
 | Landing volume | `/Volumes/de_use_cases/dbx_03_medallion_taxi/landing/` |
 
-## Planned steps
+## Key concepts
 
-This was the plan. All six steps are now completed; see the completed log.
+| Concept | Simple explanation | Analogy | Snowflake equivalent |
+| --- | --- | --- | --- |
+| Medallion layers | Bronze holds raw data as it arrived. Silver holds cleaned, typed, deduplicated data. Gold holds business-level aggregates ready for reporting. | Raw ore, refined metal, finished jewelry | Same pattern, built with schemas or tables per layer |
+| Lakeflow Declarative Pipelines | A Databricks framework, formerly Delta Live Tables, where you declare tables and their queries. Databricks works out the order, runs them, and manages checkpoints, retries, and infrastructure. | Giving a chef a menu instead of step-by-step cooking orders | Dynamic Tables |
+| Streaming table | A table that processes each new input row once. It suits append-only ingestion such as bronze and silver. | A conveyor belt: each box passes once | Dynamic Table with incremental refresh, or Snowpipe into a table |
+| Materialized view | A stored query result that refreshes to match its sources. It suits aggregates such as gold. | A scoreboard that is updated after each play | Dynamic Table. Snowflake's own materialized views are more limited: they cannot join several tables. |
+| Auto Loader | Databricks' incremental file reader. It remembers which files it has already loaded. | A mail clerk who stamps each letter as read | Snowpipe or `COPY INTO` with load history |
+| Checkpoint | Saved progress of a streaming read, so a restart continues where it stopped | A bookmark | Snowpipe load metadata, or a stream's offset |
+| Parquet | A columnar, compressed file format. It stores data column by column, with the schema and types embedded in the file. | A filing cabinet with one drawer per column, each labeled with its type | Same Parquet format, read through a stage |
+| CSV | Plain text with comma-separated values. Types must be inferred or declared. | A handwritten list | Same CSV format |
+| `TIMESTAMP` | An absolute instant. Spark stores it in UTC and displays it in the session time zone. | A moment on a world clock | `TIMESTAMP_LTZ` / `TIMESTAMP_TZ` |
+| `TIMESTAMP_NTZ` | "No time zone": a wall-clock date and time with no zone attached, displayed as stored | The time written on a local bus timetable | `TIMESTAMP_NTZ` |
+| Delta table feature (`timestampNtz`) | An opt-in capability of a Delta table. Delta does not enable it silently, because older readers cannot read such tables. | A new plug type that old sockets do not fit | No equivalent; types need no feature flag |
+| `_metadata.file_path` | A hidden column with the full path of the file each row came from | A return address on an envelope | `METADATA$FILENAME` |
+| Expectations | Data quality rules on a table, for example `fare_amount >= 0`. On violation a rule can warn (keep the row and count it), drop the row, or fail the update. | Quality inspectors on a production line | No built-in equivalent; filters in the Dynamic Table query, or data metric functions |
+| Expectation actions | Warn (no `ON VIOLATION`, shown as **ALLOW**), `ON VIOLATION DROP ROW`, or `ON VIOLATION FAIL UPDATE` | Note the dent, throw out the part, or stop the line | No direct equivalent |
+| Data quality metrics and event log | Each pipeline update records, per expectation, how many rows passed and failed. The event log stores these metrics with lineage and run history, and can be queried. | A flight recorder | Dynamic Table refresh history, plus data metric function results |
+| Deduplication and watermark | Removing repeated rows. In streaming, a watermark bounds how long state is kept to spot duplicates. | Remembering guests only for tonight's party | Not applicable; Dynamic Tables recompute instead |
+| `LEFT JOIN` | Keeps every row from the left table, even with no match on the right | Every guest gets a seat, even without a name card | Same `LEFT JOIN` |
+| `COALESCE` | Returns the first non-null value | "Use the nickname, otherwise the real name" | Same `COALESCE` |
+| `NULLIF` | Returns `NULL` when two values are equal, here to avoid dividing by zero | Skipping a question rather than giving a wrong answer | Same `NULLIF` |
+| `GROUP BY ALL` | Groups by every selected column that is not an aggregate, without repeating them | "Group by everything else" | Same `GROUP BY ALL` |
+| Normal update vs full refresh | A normal update processes only new data. A full refresh clears the checkpoints and reprocesses every file. | Reading only today's mail vs rereading the whole mailbox | Incremental vs full refresh of a Dynamic Table |
+| File arrival trigger | A job trigger that starts a run when a new file lands in a watched path | A doorbell instead of checking the door every hour | Snowpipe auto-ingest with S3 event notifications |
+| File events | S3 notifications that tell Databricks about new files, instead of listing the folder | A delivery text message | S3 event notifications for Snowpipe |
+| Service principal | A non-human identity for jobs and automation | A robot employee with its own badge | Service user |
+| Pipeline permissions (Can View, Can Run, Can Manage) | The pipeline object's own permission list, separate from Unity Catalog grants. The levels are cumulative. Can Run starts and stops updates but cannot edit the pipeline. | Permission to press the machine's start button, not to rewire it | `OPERATE` privilege on a Dynamic Table or task |
+| Workspace folder permissions | Workspace files, such as the pipeline's `.sql` sources, have their own permissions. Files inherit their folder's permissions. | Access to the recipe binder, separate from access to the pantry | Not applicable; code lives in the object definition |
 
-1. Download one month of yellow trips and the zone lookup, and upload them to the landing prefixes.
-2. Create the external location (reusing the shared credential `de_dbx_s3_read_credential`), the schema, and the landing volume.
-3. Create the Lakeflow pipeline with bronze streaming tables, loaded by Auto Loader from Parquet and CSV.
-4. Build silver: typed, cleaned, and deduplicated trips, with expectations that warn, drop, or fail on bad records.
-5. Build gold: materialized views joined to zones, such as daily trips and revenue by borough, and top pickup zones.
-6. Load a second month incrementally, then run the pipeline as a service principal on a schedule.
+## Objects created
 
-## Completed steps
+| Name | Platform | Type | Purpose | Read/write |
+| --- | --- | --- | --- | --- |
+| `databricks/03-medallion-taxi/landing/yellow_trips/` | AWS | S3 prefix | Holds the monthly trip Parquet files | Not applicable |
+| `databricks/03-medallion-taxi/landing/taxi_zones/` | AWS | S3 prefix | Holds the zone lookup CSV | Not applicable |
+| `de_dbx_03_landing_location` | Databricks | External location | Governs `s3://de-use-cases/databricks/03-medallion-taxi/landing/`, with file events **Automatic** | Read-only |
+| `de_use_cases.dbx_03_medallion_taxi` | Databricks | Schema | Holds this scenario's volume and pipeline tables | Not applicable |
+| `de_use_cases.dbx_03_medallion_taxi.landing` | Databricks | External volume | Exposes the landing prefix as `/Volumes/de_use_cases/dbx_03_medallion_taxi/landing/` | Read |
+| `de-dbx-03-medallion-taxi-pipeline` | Databricks | Lakeflow pipeline (Serverless, SQL) | Builds all bronze, silver, and gold tables | Read and write |
+| `transformations` folder (`01_bronze.sql`, `02_silver.sql`, `03_gold.sql`) | Databricks | Workspace folder with pipeline source files | Holds the pipeline code | Not applicable |
+| `bronze_yellow_trips` | Databricks | Streaming table | Raw trips, loaded incrementally by Auto Loader | Write (by the pipeline) |
+| `bronze_taxi_zones` | Databricks | Materialized view | Raw zone lookup | Write (by the pipeline) |
+| `silver_yellow_trips` | Databricks | Streaming table | Cleaned trips, with expectations | Write (by the pipeline) |
+| `silver_taxi_zones` | Databricks | Materialized view | Typed zone lookup | Write (by the pipeline) |
+| `gold_daily_borough_summary` | Databricks | Materialized view | Daily trips, revenue, and tipping by pickup borough | Write (by the pipeline) |
+| `gold_pickup_zone_summary` | Databricks | Materialized view | Trips and revenue per pickup zone | Write (by the pipeline) |
+| `de-dbx-03-pipeline-sp` | Databricks | Service principal | Runs the pipeline and the job | Read and write |
+| `de-dbx-03-medallion-taxi-job` | Databricks | Job (file arrival trigger) | Runs the pipeline when a new trip file lands | Not applicable |
 
-### 1. Download the source files and upload them to the landing prefixes
+Reused, not created: bucket `de-use-cases`, catalog `de_use_cases`, role `de-dbx-s3-read-role`, and credential `de_dbx_s3_read_credential`.
 
-The owner confirmed on December 14, 2026 that both files were downloaded from the NYC TLC Trip Record Data page and uploaded.
+## Step-by-step guide
+
+### Step 1. Download the source files and upload them to the landing prefixes
+
+**Goal.** Put one month of real trip data and the zone lookup in S3.
+
+**Why.** Each entity has its own landing folder, as in scenario 02, so each bronze table reads one folder with one schema. Parquet is a columnar, compressed file format: it stores data column by column, with the schema and types embedded in the file. Spark reads only the columns a query needs, and does not have to guess types. CSV is plain text, so types must be inferred or declared.
+
+**Do it.** Download both files from the NYC TLC Trip Record Data page. Create both prefixes and upload each file to its folder:
 
 | File | Landing prefix |
 | --- | --- |
 | `yellow_tripdata_2025-01.parquet` | `s3://de-use-cases/databricks/03-medallion-taxi/landing/yellow_trips/` |
 | `taxi_zone_lookup.csv` | `s3://de-use-cases/databricks/03-medallion-taxi/landing/taxi_zones/` |
 
-Each entity has its own landing folder, as in scenario 02, so each bronze table reads one folder with one schema.
+**What each option means.**
 
-The owner created both prefixes and uploaded each file to its folder.
+- `landing/` holds files exactly as downloaded, before any processing.
+- `yellow_trips/` and `taxi_zones/` keep one entity, and one schema, per folder.
+- No IAM change was needed. The shared role `de-dbx-s3-read-role` from scenario 02 already reads everything under `databricks/*`.
 
-Parquet is a columnar, compressed file format: it stores data column by column, with the schema and types embedded in the file. Spark reads only the columns a query needs, and does not have to guess types. CSV is plain text, so types must be inferred or declared.
+**Verify.** The owner confirmed on December 14, 2026 that both files were downloaded from the NYC TLC Trip Record Data page and uploaded. File sizes and row counts were not supplied.
 
-No IAM change was needed. The shared role `de-dbx-s3-read-role` from scenario 02 already reads everything under `databricks/*`.
+**If it fails.** No errors were hit.
 
-File sizes and row counts were not supplied.
+### Step 2. Create the external location, schema, and landing volume
 
-### 2. Create the external location, schema, and landing volume
+**Goal.** Govern the landing prefix in Unity Catalog and expose it as a volume, then profile the raw trips.
 
-The owner confirmed on December 14, 2026 that each of the following was created and worked.
+**Why.** An external location lets Unity Catalog control the S3 path. A volume gives code a simple `/Volumes/...` path. Profiling the data first shows which quality rules silver needs.
+
+**Do it.** Create these objects:
 
 | Object | Name | Details |
 | --- | --- | --- |
@@ -133,13 +188,7 @@ The volume was first created with the same name as the external location, then r
 ALTER VOLUME de_use_cases.dbx_03_medallion_taxi.de_dbx_03_landing_location RENAME TO landing;
 ```
 
-A rename changes only the Unity Catalog name. The files and the S3 path stay the same. The shorter name avoids confusing the volume with the external location, and matches scenario 02.
-
-Spark code reads the volume path (`/Volumes/...`), not the `s3://` URL. Reading through the volume is governed by `READ VOLUME`. Reading the raw URL would need `READ FILES` on the external location instead.
-
-There is no `pipeline_state` volume this time. Lakeflow pipelines manage their own checkpoints and schema locations.
-
-**Profiling the raw trips.** Before designing silver, the owner profiled the January file with `read_files`. The queries were of this form:
+Then profile the January file with `read_files`. The queries were of this form:
 
 ```sql
 SELECT COUNT(*)
@@ -148,6 +197,16 @@ FROM read_files('/Volumes/de_use_cases/dbx_03_medallion_taxi/landing/yellow_trip
 SELECT MIN(tpep_pickup_datetime), MAX(tpep_pickup_datetime), MIN(fare_amount), MIN(trip_distance)
 FROM read_files('/Volumes/de_use_cases/dbx_03_medallion_taxi/landing/yellow_trips/', format => 'parquet');
 ```
+
+**What each option means.**
+
+- **File events: Automatic** lets Databricks learn about new files from S3 notifications, which the file arrival trigger in step 6b relies on.
+- A rename changes only the Unity Catalog name. The files and the S3 path stay the same. The shorter name `landing` avoids confusing the volume with the external location, and matches scenario 02.
+- Spark code reads the volume path (`/Volumes/...`), not the `s3://` URL. Reading through the volume is governed by `READ VOLUME`. Reading the raw URL would need `READ FILES` on the external location instead.
+- There is no `pipeline_state` volume this time. Lakeflow pipelines manage their own checkpoints and schema locations.
+- `format => 'parquet'` reads Parquet; the types come from the file itself.
+
+**Verify.** The owner confirmed on December 14, 2026 that each object was created and worked. The profiling found:
 
 | Finding | Value | Planned silver rule |
 | --- | --- | --- |
@@ -159,9 +218,15 @@ FROM read_files('/Volumes/de_use_cases/dbx_03_medallion_taxi/landing/yellow_trip
 
 Even one month of real data breaks all three rules. Step 4 turns them into expectations and records how many rows each one catches.
 
-### 3. Bronze with a Lakeflow pipeline
+**If it fails.** No errors were hit. The volume name was corrected with a rename, shown above.
 
-The owner confirmed on December 14, 2026 that the pipeline update succeeded and the counts matched.
+### Step 3. Bronze with a Lakeflow pipeline
+
+**Goal.** Load the raw trips and zones into bronze tables, with no filtering.
+
+**Why.** Bronze keeps every raw row, including bad records, so nothing is lost and silver can decide what to do with them. The plan called for bronze streaming tables loaded by Auto Loader from Parquet and CSV. The zone lookup ended up as a materialized view, because it is small and rarely changes.
+
+**Do it.** Create the pipeline:
 
 | Setting | Value |
 | --- | --- |
@@ -170,6 +235,8 @@ The owner confirmed on December 14, 2026 that the pipeline update succeeded and 
 | Compute | Serverless |
 | Language | SQL, in file `01_bronze.sql` |
 
+It defines two tables:
+
 | Table | Type | Definition |
 | --- | --- | --- |
 | `bronze_yellow_trips` | Streaming table | `STREAM read_files(...)` on `landing/yellow_trips/` as Parquet, plus `_source_file` and `_ingested_at` |
@@ -177,9 +244,16 @@ The owner confirmed on December 14, 2026 that the pipeline update succeeded and 
 
 The code and its Python equivalent are in [Step 3 reference: bronze in SQL vs Python](#step-3-reference-bronze-in-sql-vs-python).
 
-**Results:** `bronze_yellow_trips` has 3,475,226 rows, exactly the count from the step 2 profiling. Bronze loaded every raw row with no filtering, including the bad records. Silver deals with those. The owner reported that the zone count also matched expectations; the TLC lookup has about 265 zones.
+**What each option means.**
 
-**Issue hit:** the first update failed with `DELTA_FEATURES_REQUIRE_MANUAL_ENABLEMENT` for `timestampNtz`.
+- `STREAM read_files(...)` is Auto Loader: it reads only new files, and the pipeline manages the checkpoint.
+- `_metadata.file_path AS _source_file` records which file each row came from.
+- `current_timestamp() AS _ingested_at` records when the row was loaded.
+- `TBLPROPERTIES ('delta.feature.timestampNtz' = 'supported')` lets the table store `TIMESTAMP_NTZ` values. See **If it fails.**
+
+**Verify.** The owner confirmed on December 14, 2026 that the pipeline update succeeded and the counts matched. `bronze_yellow_trips` has 3,475,226 rows, exactly the count from the step 2 profiling. Bronze loaded every raw row with no filtering, including the bad records. Silver deals with those. The owner reported that the zone count also matched expectations; the TLC lookup has about 265 zones.
+
+**If it fails.** The first update failed with `DELTA_FEATURES_REQUIRE_MANUAL_ENABLEMENT` for `timestampNtz`.
 
 - `TIMESTAMP` is an absolute instant. Spark stores it in UTC and displays it in the session time zone.
 - `TIMESTAMP_NTZ` ("no time zone") is a wall-clock date and time with no zone attached, displayed as stored.
@@ -196,7 +270,7 @@ The pipeline owns the table definition, so the property belongs in the code, not
 
 Bronze keeps the raw type, so the stored values are exactly what the source sent. Whether to convert to `TIMESTAMP`, and which time zone to use, is a deliberate silver decision. The zones CSV has no timestamps and needs no property.
 
-### Step 3 reference: bronze in SQL vs Python
+#### Step 3 reference: bronze in SQL vs Python
 
 > Reference for step 3. It shows the same bronze tables written both ways, so either spelling is recognizable.
 
@@ -254,9 +328,13 @@ def bronze_taxi_zones():
 
 **Cross-platform:** a Databricks materialized view is a table type that a pipeline manages and refreshes. Snowflake's materialized view is a separate, more limited feature. A Databricks materialized view can join and aggregate several tables, which gold relies on in step 5. Snowflake's closest equivalent to this declarative model is Dynamic Tables. Check Snowflake's current limits in its docs before the Snowflake scenario.
 
-### 4. Silver with expectations
+### Step 4. Silver with expectations
 
-The owner confirmed on December 14, 2026 that the pipeline built the silver tables from file `02_silver.sql`.
+**Goal.** Clean and type the trips, and measure how many rows break each quality rule.
+
+**Why.** Step 2's profiling showed negative fares, zero distances, and out-of-month pickups. Expectations turn those findings into rules, and the pipeline counts every violation. The plan said silver would be typed, cleaned, and deduplicated, with expectations that warn, drop, or fail. The final version uses warn and drop, and does no deduplication (see below).
+
+**Do it.** Add file `02_silver.sql` to the pipeline. It defines:
 
 | Table | Type | Source |
 | --- | --- | --- |
@@ -307,7 +385,9 @@ AS SELECT
 FROM bronze_taxi_zones;
 ```
 
-**Expectation actions**
+**What each option means.**
+
+The three expectation actions:
 
 | Action | SQL | Effect |
 | --- | --- | --- |
@@ -319,8 +399,9 @@ FROM bronze_taxi_zones;
 - `source_month` comes from the file name instead of a hard-coded `'2025-01'`. The same rule then works unchanged when February's file arrives in step 6.
 - **No deduplication:** the trip data has no natural trip key, so there is nothing reliable to deduplicate on. Streaming deduplication also needs a watermark to bound its state. Bronze loads each file once through Auto Loader, so file-level duplicates are already prevented.
 - Silver keeps `TIMESTAMP_NTZ` for the timestamps, so it needs the same `timestampNtz` property as bronze.
+- `CAST(LocationID AS INT)` types the zone key so it can join to `pickup_location_id`.
 
-**Data quality results** (from the pipeline's Expectations panel):
+**Verify.** The owner confirmed on December 14, 2026 that the pipeline built the silver tables from file `02_silver.sql`. Data quality results, from the pipeline's Expectations panel:
 
 | Outcome | Rows | Share |
 | --- | --- | --- |
@@ -340,9 +421,15 @@ FROM bronze_taxi_zones;
 - The drop rule failures add up to 237,084, more than the 221,938 rows dropped. Some rows break several rules at once, such as a negative fare with zero distance, but each is dropped once.
 - 3,253,288 written plus 221,938 dropped equals the 3,475,226 bronze rows, so every row is accounted for.
 
-### 5. Gold materialized views
+**If it fails.** No errors were hit.
 
-The owner confirmed on December 14, 2026 that the pipeline built the gold tables from file `03_gold.sql`.
+### Step 5. Gold materialized views
+
+**Goal.** Build reporting aggregates joined to zone names.
+
+**Why.** Gold reads silver as a batch and aggregates it. Each update refreshes the result to match silver, incrementally where Databricks can. A streaming table only appends new rows, so it could not update yesterday's totals when late data arrives. A Databricks materialized view can also join and aggregate several tables, which these two views do.
+
+**Do it.** Add file `03_gold.sql` to the pipeline:
 
 ```sql
 CREATE OR REFRESH MATERIALIZED VIEW gold_daily_borough_summary
@@ -373,6 +460,8 @@ LEFT JOIN silver_taxi_zones z
 GROUP BY ALL;
 ```
 
+**What each option means.**
+
 | Construct | Why |
 | --- | --- |
 | `LEFT JOIN` | Keeps every trip, even one whose `pickup_location_id` has no match in the zone lookup. An inner join would silently drop those trips, and gold totals would no longer match silver. |
@@ -380,9 +469,7 @@ GROUP BY ALL;
 | `NULLIF(SUM(t.fare_amount), 0)` | Returns `NULL` when the sum is 0, so the tip percentage becomes `NULL` instead of failing with a divide-by-zero. |
 | `GROUP BY ALL` | Groups by every selected column that is not an aggregate, without repeating them. |
 
-**Why materialized views:** gold reads silver as a batch and aggregates it. Each update refreshes the result to match silver, incrementally where Databricks can. A streaming table only appends new rows, so it could not update yesterday's totals when late data arrives. A Databricks materialized view can also join and aggregate several tables, which these two views do.
-
-**Results:**
+**Verify.** The owner confirmed on December 14, 2026 that the pipeline built the gold tables from file `03_gold.sql`.
 
 | Check | Result |
 | --- | --- |
@@ -391,14 +478,20 @@ GROUP BY ALL;
 
 The zone names in the top 5 were not supplied.
 
-### 6a. Load February incrementally
+**If it fails.** No errors were hit.
 
-The owner confirmed on December 14, 2026 that the second month loaded incrementally.
+### Step 6a. Load February incrementally
 
-- Uploaded `yellow_tripdata_2025-02.parquet` to `landing/yellow_trips/`.
-- Ran a normal pipeline update, not a full refresh.
+**Goal.** Add a second month and prove that only the new data is processed.
 
-What each layer did:
+**Why.** Real sources keep growing. A normal update is the incremental path, and the one a schedule or trigger runs. A full refresh would instead clear the checkpoints and reprocess every file.
+
+**Do it.**
+
+- Upload `yellow_tripdata_2025-02.parquet` to `landing/yellow_trips/`.
+- Run a normal pipeline update, not a full refresh.
+
+**What each option means.** What each layer did:
 
 | Layer | Behavior |
 | --- | --- |
@@ -406,7 +499,7 @@ What each layer did:
 | Silver | The same expectations applied. `pickup_in_file_month` compared against `2025-02` automatically, because `source_month` comes from the file name. |
 | Gold | The materialized views were refreshed over both months. |
 
-Verification:
+**Verify.** The owner confirmed on December 14, 2026 that the second month loaded incrementally. Verification query:
 
 ```sql
 SELECT source_month, COUNT(*) AS trips
@@ -418,23 +511,27 @@ ORDER BY source_month;
 - January stays at 3,253,288, so the update did not reprocess or duplicate it.
 - `SUM(trips)` in gold equals the January plus February silver counts.
 
-A full refresh would instead clear the checkpoints and reprocess every file. A normal update is the incremental path, and the one a schedule runs.
-
 The exact February counts were not supplied.
 
-### 6b. Run the pipeline as a service principal with a file arrival job
+**If it fails.** No errors were hit.
 
-The owner confirmed on December 14, 2026 that the job ran the pipeline successfully as the service principal.
+### Step 6b. Run the pipeline as a service principal with a file arrival job
 
-**Service principal:** `de-dbx-03-pipeline-sp`, assigned to the workspace as **User**. The owner was granted **Use** on it.
+**Goal.** Run the pipeline unattended, as a service principal, whenever a new month's file lands.
 
-**Unity Catalog grants**, with `<sp-application-id>` standing for its Application ID:
+**Why.** Jobs should not run as a person. The plan said "on a schedule". A file arrival trigger replaced it, so the pipeline runs when a new month's file lands rather than at fixed times.
+
+**Do it.** Create the service principal `de-dbx-03-pipeline-sp` and assign it to the workspace as **User**. The owner was granted **Use** on it.
+
+Run the Unity Catalog grants, with `<sp-application-id>` standing for its Application ID:
 
 ```sql
 GRANT USE CATALOG ON CATALOG de_use_cases TO `<sp-application-id>`;
 GRANT USE SCHEMA, CREATE TABLE, CREATE MATERIALIZED VIEW ON SCHEMA de_use_cases.dbx_03_medallion_taxi TO `<sp-application-id>`;
 GRANT READ VOLUME ON VOLUME de_use_cases.dbx_03_medallion_taxi.landing TO `<sp-application-id>`;
 ```
+
+Give the service principal **Can Run** on the pipeline, and share the pipeline's `transformations` folder with it as **Can View** (see **If it fails** for why). Then configure the pipeline and job:
 
 | Setting | Value |
 | --- | --- |
@@ -445,16 +542,15 @@ GRANT READ VOLUME ON VOLUME de_use_cases.dbx_03_medallion_taxi.landing TO `<sp-a
 | Trigger | File arrival on `/Volumes/de_use_cases/dbx_03_medallion_taxi/landing/yellow_trips/` |
 | Update type | Refresh all: a normal update of every table, not a full refresh |
 
-The plan said "on a schedule". A file arrival trigger replaced it, so the pipeline runs when a new month's file lands rather than at fixed times.
+**What each option means.**
 
-**Issues hit, in order:**
+- `USE CATALOG` and `USE SCHEMA` let the service principal see inside the catalog and schema.
+- `CREATE TABLE` and `CREATE MATERIALIZED VIEW` let it create and write the pipeline's tables.
+- `READ VOLUME` lets it read the landing files.
+- **Use** on a service principal lets the owner set it as **Run as**.
+- **Trigger: File arrival** starts a run when a new file lands in the watched volume path.
 
-1. `UNAUTHORIZED_ERROR ... does not have Run permissions on pipeline`. Unity Catalog grants do not cover the pipeline object, which has its own permission list. **Fix:** gave the service principal **Can Run** on the pipeline. The levels are cumulative (Can View, then Can Run, then Can Manage), so Can Run alone is enough: it can start and stop updates, but not edit the pipeline.
-2. The update stayed at **Created…**, and the job kept re-running it after failures. The service principal could not read the pipeline's `.sql` source files, which are workspace files with their own permissions. **Fix:** shared the pipeline's `transformations` folder with the service principal as **Can View**. Files inside inherit folder permissions, including files added later.
-
-The final run succeeded as the service principal. No new files had arrived, so no rows were added, as expected.
-
-**Three separate permission layers:**
+Three separate permission layers:
 
 | Layer | Permission | What it allows |
 | --- | --- | --- |
@@ -462,11 +558,23 @@ The final run succeeded as the service principal. No new files had arrived, so n
 | Source files folder | **Can View** | Read the pipeline's code |
 | Unity Catalog | Grants on the catalog, schema, and volume | Read and write the data |
 
+**Verify.** The owner confirmed on December 14, 2026 that the job ran the pipeline successfully as the service principal. No new files had arrived, so no rows were added, as expected.
+
+**If it fails.** Two issues were hit, in order:
+
+1. `UNAUTHORIZED_ERROR ... does not have Run permissions on pipeline`. Unity Catalog grants do not cover the pipeline object, which has its own permission list. **Fix:** gave the service principal **Can Run** on the pipeline. The levels are cumulative (Can View, then Can Run, then Can Manage), so Can Run alone is enough: it can start and stop updates, but not edit the pipeline.
+2. The update stayed at **Created…**, and the job kept re-running it after failures. The service principal could not read the pipeline's `.sql` source files, which are workspace files with their own permissions. **Fix:** shared the pipeline's `transformations` folder with the service principal as **Can View**. Files inside inherit folder permissions, including files added later.
+
 While an update waits for compute, it shows **Created…** with an empty graph; a few minutes there is normal. A "re-run after failure" message means the update is failing and retrying. The first error is in the failed update's event log.
 
-## Documentation approach
+## Troubleshooting summary
 
-Add setup steps to the completed log only after the owner executes them successfully and confirms the result. Explain new commands, options, arguments, and settings before execution. Proceed one step at a time.
+| Error or symptom | Cause | Fix |
+| --- | --- | --- |
+| First pipeline update fails with `DELTA_FEATURES_REQUIRE_MANUAL_ENABLEMENT` for `timestampNtz` | The TLC Parquet timestamps are read as `TIMESTAMP_NTZ`, and Delta needs the `timestampNtz` table feature to store them | Add `TBLPROPERTIES ('delta.feature.timestampNtz' = 'supported')` to the `CREATE` statement of every table that keeps `TIMESTAMP_NTZ` (bronze and silver trips) |
+| Volume created with the same name as the external location | Naming slip when creating the volume | `ALTER VOLUME ... RENAME TO landing`; only the Unity Catalog name changes |
+| `UNAUTHORIZED_ERROR ... does not have Run permissions on pipeline` | Unity Catalog grants do not cover the pipeline object, which has its own permission list | Give the service principal **Can Run** on the pipeline |
+| Update stays at **Created…** and the job keeps re-running it after failures | The service principal could not read the pipeline's `.sql` source files | Share the `transformations` folder with the service principal as **Can View** |
 
 ## Production notes
 
@@ -479,3 +587,63 @@ Add setup steps to the completed log only after the owner executes them successf
 - **Streaming tables for growing sources; materialized views for lookups and aggregates.**
 - **One service principal per pipeline,** covering all three permission layers: pipeline object, source files, and Unity Catalog data.
 - **Deploy pipeline code from Git** with Databricks Asset Bundles in production, instead of from a personal workspace folder. That also removes the folder-sharing step.
+
+## Cleanup and cost
+
+**What keeps costing money:**
+
+- The job's file arrival trigger stays active. Every new file in `landing/yellow_trips/` starts a run.
+- Each run is a Serverless pipeline update, billed while it runs. Gold materialized views are refreshed on every update.
+- S3 storage for the landing files: two months of trip Parquet (3,475,226 raw rows for January alone) and the zone CSV. Delta files for the bronze, silver, and gold tables also take storage.
+- File events set to **Automatic** on `de_dbx_03_landing_location` use S3 notification resources (SNS/SQS) that Databricks sets up. They cost little, but stay until the external location's file events are turned off or the location is removed.
+
+**How to pause:** pause the job's file arrival trigger on `de-dbx-03-medallion-taxi-job`. The pipeline then runs only when started by hand.
+
+**How to remove the objects, if you ever want to.** This is documentation only, not an instruction. Remove them in dependency order, from the consumers down to storage:
+
+1. Job `de-dbx-03-medallion-taxi-job`.
+2. Pipeline `de-dbx-03-medallion-taxi-pipeline`, its gold, silver, and bronze tables, and the `transformations` folder.
+3. Grants to the service principal, then service principal `de-dbx-03-pipeline-sp`.
+4. Volume `landing`, then schema `dbx_03_medallion_taxi`. Keep catalog `de_use_cases`; other scenarios use it.
+5. External location `de_dbx_03_landing_location`, which also ends its file events. Keep storage credential `de_dbx_s3_read_credential` and role `de-dbx-s3-read-role`; they are shared by the Databricks scenarios from scenario 02 on.
+6. The `databricks/03-medallion-taxi/` prefix. Keep bucket `de-use-cases`; other scenarios use it.
+
+## Self-check questions
+
+<details>
+<summary>1. Why is bronze_yellow_trips a streaming table but bronze_taxi_zones a materialized view?</summary>
+
+Trips keep arriving every month, so they stream: Auto Loader reads only new files, incrementally. The zone lookup is small and rarely changes, so a full recompute on each refresh is fine.
+</details>
+
+<details>
+<summary>2. Why did the first pipeline update fail, and why is the fix in the code rather than an ALTER TABLE?</summary>
+
+The TLC Parquet files store timestamps without a zone, so Spark reads them as `TIMESTAMP_NTZ`. Delta needs the `timestampNtz` table feature for that, and does not enable it silently. The pipeline owns the table definition, so a manual `ALTER TABLE` would not survive the next full refresh. `TBLPROPERTIES ('delta.feature.timestampNtz' = 'supported')` in the `CREATE` statement does.
+</details>
+
+<details>
+<summary>3. The drop rules failed 237,084 times, but only 221,938 rows were dropped. Why?</summary>
+
+Some rows break several rules at once, such as a negative fare with zero distance, but each row is dropped once. The check that matters is 3,253,288 written plus 221,938 dropped equals the 3,475,226 bronze rows.
+</details>
+
+<details>
+<summary>4. Why does gold use LEFT JOIN and COALESCE instead of an inner join?</summary>
+
+An inner join would silently drop trips whose `pickup_location_id` has no zone match, and gold totals would no longer match silver. `LEFT JOIN` keeps every trip, and `COALESCE` groups unmatched trips under `Unknown`. Gold's `SUM(trips)` equals 3,253,288, the silver count.
+</details>
+
+<details>
+<summary>5. Which three permission layers does the service principal need to run the pipeline?</summary>
+
+**Can Run** on the pipeline object, to start and stop it. **Can View** on the `transformations` folder, to read the code. Unity Catalog grants on the catalog, schema, and volume, to read and write the data. Missing the first gave `UNAUTHORIZED_ERROR`; missing the second left the update stuck at **Created…**.
+</details>
+
+## Next scenario
+
+[Snowflake scenario 01: Load NYC taxi data from Amazon S3 into Snowflake](../../snowflake/01-load-from-s3/README.md)
+
+## Documentation approach
+
+Add setup steps to the completed log only after the owner executes them successfully and confirms the result. Explain new commands, options, arguments, and settings before execution. Proceed one step at a time.

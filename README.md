@@ -2,6 +2,34 @@
 
 A collection of data engineering, data architecture, AI engineering, and solution architecture scenarios. Each scenario will live in its own subfolder within this single Git repository.
 
+## Learning path
+
+Follow the scenarios in this order. Each builds on objects from the earlier ones.
+
+| # | Scenario | Platform(s) | What you learn | Status | Link |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Read files from Amazon S3 | Databricks, AWS | IAM roles, storage credentials, external locations and volumes, explicit schemas, service principals, least-privilege grants | Completed | [databricks/01-read-from-s3](databricks/01-read-from-s3/README.md) |
+| 2 | Auto Loader into a bronze table | Databricks, AWS | Incremental ingestion, checkpoints, schema evolution, `_rescued_data`, file events, file arrival triggers | Completed | [databricks/02-autoloader-bronze](databricks/02-autoloader-bronze/README.md) |
+| 3 | Medallion pipeline on NYC taxi data | Databricks, AWS | Lakeflow Declarative Pipelines, streaming tables vs materialized views, expectations, reconciling counts, pipeline permissions | Completed | [databricks/03-medallion-taxi](databricks/03-medallion-taxi/README.md) |
+| 4 | Load NYC taxi data from S3 into Snowflake | Snowflake, AWS | RBAC roles, warehouses, storage integrations, stages, `COPY INTO`, load metadata, Snowpipe with SNS | Completed | [snowflake/01-load-from-s3](snowflake/01-load-from-s3/README.md) |
+| 5 | Iceberg interoperability | Databricks, Snowflake, AWS | Apache Iceberg, Iceberg REST catalog, credential vending, catalog integrations, one copy of data for two engines | Planned | [databricks-x-snowflake/01-iceberg-interop](databricks-x-snowflake/01-iceberg-interop/README.md) |
+
+## Concept map: Databricks and Snowflake
+
+The same idea often has a different name on each platform.
+
+| Idea | Databricks | Snowflake |
+| --- | --- | --- |
+| Trust an AWS IAM role for storage access | Storage credential | Storage integration |
+| A governed S3 path | External location | External stage, scoped by `STORAGE_ALLOWED_LOCATIONS` |
+| Files you read by path | Volume (`/Volumes/...`) | Stage (`@stage`) |
+| Load new files incrementally | Auto Loader | Snowpipe |
+| Remember which files were loaded | Checkpoint | Load metadata |
+| Detect new files from S3 events | File events (managed SNS and SQS) | Auto-ingest through SQS, or SNS fan-out |
+| Declarative pipeline that keeps tables fresh | Lakeflow Declarative Pipelines | Dynamic Tables |
+| Non-human identity for automation | Service principal | Service user |
+| Governance and catalog layer | Unity Catalog | Horizon |
+
 ## Completed setup log
 
 Recorded on December 8, 2026 (Asia/Jakarta). The repository owner confirmed the initial Git setup was completed without issues. Commands below document the setup procedure; they are not a captured terminal history. Personal identity values remain placeholders.
