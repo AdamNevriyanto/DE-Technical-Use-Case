@@ -4,6 +4,40 @@ Objective: incrementally ingest JSON Lines order files from S3 into a bronze Del
 
 Status: **completed** on December 14, 2026. All six planned steps are in the completed log.
 
+## Flow diagram
+
+```mermaid
+flowchart LR
+  subgraph AWS
+    S3["S3: landing/orders/*.json"]
+    EVT["S3 event notification"]
+    SNS["SNS topic csms-*"]
+    SQS["SQS queue csms-*"]
+    ROLE["IAM role de-dbx-s3-read-role"]
+  end
+  subgraph DBX["Databricks / Unity Catalog"]
+    LOC["External location de_dbx_02_landing_location<br/>file events: Automatic"]
+    VOL["External volume landing"]
+    JOB["Job de-dbx-02-autoloader-bronze-job<br/>file arrival trigger"]
+    AL["Auto Loader notebook"]
+    STATE["Managed volume pipeline_state<br/>checkpoint + schema location"]
+    BRZ["Delta table bronze_orders"]
+    SP["Service principal de-dbx-02-autoloader-sp"]
+  end
+  S3 -->|"object created"| EVT
+  EVT --> SNS
+  SNS --> SQS
+  SQS -->|"file events"| LOC
+  LOC -->|"new file detected"| JOB
+  SP -->|"run as"| JOB
+  JOB -->|"runs"| AL
+  LOC -->|"credential de_dbx_s3_read_credential"| ROLE
+  ROLE -->|"read-only access"| S3
+  AL -->|"reads new files"| VOL
+  AL -->|"reads and updates"| STATE
+  AL -->|"appends rows"| BRZ
+```
+
 ## Key concepts
 
 | Concept | Meaning |
