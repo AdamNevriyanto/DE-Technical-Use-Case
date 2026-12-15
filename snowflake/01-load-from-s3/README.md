@@ -4,6 +4,43 @@ Objective: load real NYC TLC yellow taxi Parquet data from the shared S3 bucket 
 
 Status: **completed** on December 15, 2026. All six planned steps are in the completed log.
 
+## Flow diagram
+
+```mermaid
+flowchart LR
+  subgraph AWS
+    S3["S3: snowflake/01-load-from-s3/landing/yellow_trips/"]
+    EVT["S3 event notification<br/>prefix snowflake/..."]
+    SNS["SNS topic de-sf-snowpipe-topic"]
+    SQS["Snowflake's Snowpipe SQS queue"]
+    ROLE["IAM role de-sf-s3-read-role"]
+    DS3["S3: databricks/... prefixes"]
+    DEVT["Databricks file events notifications<br/>prefix databricks/..."]
+  end
+  subgraph SF["Snowflake"]
+    INT["Storage integration DE_S3_SF_INT"]
+    STG["Stage STG_YELLOW_TRIPS"]
+    WH["Warehouse DE_LOAD_WH"]
+    COPY["COPY INTO: batch, step 5"]
+    PIPE["PIPE_YELLOW_TRIPS: auto-ingest, step 6"]
+    RAW["Table RAW_YELLOW_TRIPS"]
+  end
+  STG -->|"uses"| INT
+  INT -->|"assumes"| ROLE
+  ROLE -->|"read-only access"| S3
+  WH -->|"runs"| COPY
+  COPY -->|"reads"| STG
+  COPY -->|"loads"| RAW
+  S3 -->|"object created"| EVT
+  EVT --> SNS
+  SNS -->|"fan-out"| SQS
+  SQS -->|"notifies"| PIPE
+  PIPE -->|"reads"| STG
+  PIPE -->|"loads"| RAW
+  DS3 -->|"object created"| DEVT
+  DEVT -.->|"separate prefix, goes to Databricks only"| DBXFE["Databricks file events"]
+```
+
 ## Platform
 
 | Item | Value |

@@ -2,6 +2,32 @@
 
 Objective: read a small dummy dataset from a private S3 bucket using Databricks and Unity Catalog access controls. AWS supplies storage for this scenario, so it belongs under `databricks/`.
 
+## Flow diagram
+
+```mermaid
+flowchart LR
+  subgraph AWS
+    S3["S3: databricks/01-read-from-s3/input/orders.csv"]
+    ROLE["IAM role de-dbx-01-s3-read-role"]
+  end
+  subgraph DBX["Databricks / Unity Catalog"]
+    CRED["Storage credential de_dbx_01_s3_read_credential"]
+    LOC["External location de_dbx_01_s3_read_location"]
+    VOL["External volume raw_input"]
+    NB["Notebook 01_read_from_s3"]
+    JOB["Job de-dbx-01-read-from-s3-job"]
+    SP["Service principal de-dbx-01-s3-reader-sp"]
+  end
+  CRED -->|"assumes"| ROLE
+  ROLE -->|"read-only access"| S3
+  LOC -->|"uses"| CRED
+  VOL -->|"governed by"| LOC
+  NB -->|"read_files"| VOL
+  JOB -->|"runs"| NB
+  SP -->|"run as"| JOB
+  SP -.->|"USE CATALOG, USE SCHEMA, READ VOLUME"| VOL
+```
+
 ## Completed steps
 
 ### 1. Confirm the workspace region and Unity Catalog assignment

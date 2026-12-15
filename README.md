@@ -145,3 +145,5 @@ git status
 Record a setup step as completed only after the owner has executed it and confirmed it finished without issues. Recommendations are not completed work. Add scenario documentation when the owner requests it for a defined use case.
 
 Explain each newly introduced command before asking the owner to execute it. Describe its purpose, each option and argument, the effect of omitting an option, and the expected result using beginner-friendly language.
+
+Each scenario README includes a Mermaid flow diagram near the top, which GitHub renders as a picture.

@@ -4,6 +4,54 @@ Objective: build a bronze, silver, and gold medallion pipeline on real open data
 
 Status: **completed** on December 14, 2026. All six planned steps are in the completed log.
 
+## Flow diagram
+
+```mermaid
+flowchart LR
+  subgraph AWS
+    T["S3: landing/yellow_trips/*.parquet"]
+    Z["S3: landing/taxi_zones/taxi_zone_lookup.csv"]
+  end
+  subgraph DBX["Databricks / Unity Catalog"]
+    VOL["External volume landing"]
+    subgraph PIPE["Lakeflow pipeline de-dbx-03-medallion-taxi-pipeline"]
+      BT["bronze_yellow_trips<br/>streaming table"]
+      BZ["bronze_taxi_zones<br/>materialized view"]
+      ST["silver_yellow_trips<br/>expectations: drop / warn"]
+      SZ["silver_taxi_zones<br/>materialized view"]
+      G1["gold_daily_borough_summary<br/>materialized view"]
+      G2["gold_pickup_zone_summary<br/>materialized view"]
+    end
+    JOB["Job de-dbx-03-medallion-taxi-job<br/>file arrival trigger"]
+    SP["Service principal de-dbx-03-pipeline-sp"]
+  end
+  T --> VOL
+  Z --> VOL
+  VOL -->|"Auto Loader"| BT
+  VOL -->|"batch read"| BZ
+  BT -->|"clean and type"| ST
+  BZ -->|"type"| SZ
+  ST --> G1
+  SZ -->|"LEFT JOIN zones"| G1
+  ST --> G2
+  SZ -->|"LEFT JOIN zones"| G2
+  JOB -->|"refresh"| PIPE
+  SP -->|"run as"| JOB
+```
+
+Permission layers for running the pipeline as the service principal:
+
+```mermaid
+flowchart LR
+  SP["Service principal de-dbx-03-pipeline-sp"]
+  P["Pipeline object"]
+  F["transformations folder<br/>.sql source files"]
+  D["Unity Catalog data<br/>catalog, schema, volume, tables"]
+  SP -->|"Can Run: start the pipeline"| P
+  SP -->|"Can View: read the code"| F
+  SP -->|"GRANTs: touch the data"| D
+```
+
 ## Why real data
 
 Scenarios 01 and 02 used a few hand-written rows. Real data has real quality problems: negative fares, zero trip distances, nulls, and pickup timestamps outside the file's month. The silver layer must find and handle them, and the pipeline's data quality metrics show how many records each rule caught.
